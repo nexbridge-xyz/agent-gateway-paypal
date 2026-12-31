@@ -1,7 +1,7 @@
 """The AI side: draft a mandate from plain English, and run the travel agent.
 
 Four providers share one interface:
-  * GrokAI           Grok through xAI's Responses API (XAI_API_KEY)
+  * GrokAI           Grok through its Responses API (XAI_API_KEY)
   * AnthropicAI      Claude through the Messages API (ANTHROPIC_API_KEY)
   * OpenAICompatAI   any OpenAI-compatible chat API (OpenAI, DeepSeek, ...)
   * ScriptedAI       no key: rule-based drafting and a scripted agent
@@ -174,7 +174,7 @@ def pretty_model(model: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# xAI (Grok)
+# Grok
 # ---------------------------------------------------------------------------
 
 class GrokAI:
@@ -189,7 +189,7 @@ class GrokAI:
     def _create(self, items: list, tools: list, tool_choice="auto", effort: str = "medium") -> list:
         """One Responses API call. Returns the output items.
 
-        xAI stores nothing (store: false), so every call sends the whole conversation. The model's
+        The API stores nothing (store: false), so every call sends the whole conversation. The model's
         reasoning comes back encrypted and has to be sent back with it.
         """
         body = {
