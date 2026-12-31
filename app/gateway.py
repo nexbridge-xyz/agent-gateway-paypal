@@ -420,6 +420,10 @@ class Gateway:
                            "count": usage["count"]},
             }
 
+    def _budget_left(self) -> str:
+        """What is left of the signed budget. Purchases that wait for approval count as used."""
+        return display(to_minor(self.mandate_view()["budget"]["left"], self.currency), self.currency)
+
     # ------------------------------------------------------------------
     # agent tools
     # ------------------------------------------------------------------
@@ -429,7 +433,6 @@ class Gateway:
             if not m:
                 return {"active": False, "status": "none",
                         "message": "No signed mandate. The traveler must sign one before anything can be bought."}
-            v = self.mandate_view()
             carts = [self.state["carts"][c] for c in self.state["cart_order"]]
             mine = [c for c in carts if c["mandate_id"] == m["record"]["id"]]
             status = self._mandate_status(m)
@@ -437,7 +440,7 @@ class Gateway:
                 "active": status == "active", "status": status,
                 "summary": m["record"]["summary"], "constraints": m["record"]["constraints"],
                 "trip": m["record"]["trip"],
-                "budget_left": display(to_minor(v["budget"]["left"], self.currency), self.currency),
+                "budget_left": self._budget_left(),
                 "purchases": [self._agent_cart(c) for c in mine if c["status"] in COMMITTED],
                 "pending_approvals": [self._agent_cart(c) for c in mine if c["status"] in RESERVED],
             }
@@ -535,6 +538,7 @@ class Gateway:
                 "cart_hash": sha256_hex(cart["cart_mandate"]["signed_string"].encode("utf-8")),
             })
             self.save()
+            left = self._budget_left() if decision["result"] == "NEEDS_APPROVAL" else None
         self.emit("decision", cart_id=cart_id, actor=actor, result=decision["result"], sku=item["sku"],
                   title=item["title"], price=display(item["price_minor"], self.currency), reason=reason[:300],
                   why=decision["reason"], checks=decision["checks"])
@@ -543,7 +547,9 @@ class Gateway:
                     "note": "Do not retry this item."}
         if decision["result"] == "NEEDS_APPROVAL":
             return {"status": "PENDING_APPROVAL", "sku": item["sku"], "why": decision["reason"],
-                    "note": "The traveler must approve and sign this purchase. Do not retry it; continue."}
+                    "budget_left": left,
+                    "note": "The traveler must approve and sign this purchase. Do not retry it; continue. "
+                            "budget_left already counts it."}
         return self._pay(cart_id)
 
     def _unpaid(self, cart: dict, status: str, msg: str, why: str, data: dict | None = None) -> dict:
@@ -633,14 +639,14 @@ class Gateway:
             self.ledger.append("PAYPAL_CAPTURE", "%s %s · %s" % (
                 cart["sku"], display(cart["price_minor"], self.currency), seen), data)
             self.save()
-            left = self.mandate_view()["budget"]["left"]
+            left = self._budget_left()
         self.emit("receipt", cart_id=cart_id, sku=cart["sku"], title=item["title"],
                   price=display(cart["price_minor"], self.currency), order_id=pp.get("order_id"),
                   capture_id=pp.get("capture_id"), order_status=pp.get("order_status"),
                   capture_status=pp.get("capture_status"), env=self.paypal.env)
         return {"status": status, "sku": cart["sku"],
                 "amount": display(cart["price_minor"], self.currency), "paypal_order_id": pp.get("order_id"),
-                "budget_left": display(to_minor(left, self.currency), self.currency)}
+                "budget_left": left}
 
     # ------------------------------------------------------------------
     # approvals (human present)

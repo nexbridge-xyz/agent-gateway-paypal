@@ -21,7 +21,7 @@ There are four parts:
 |---|---|---|
 | Browser (the traveler's device) | `static/app.js` | Holding the signing key and signing what the traveler approves |
 | Gateway server | `server.py`, `app/gateway.py`, `app/policy.py` | Checks, state, PayPal calls, ledger |
-| Model | `app/llm.py` (Claude, an OpenAI-compatible API, or a scripted agent) | Nothing. Its output is treated as a request, never as a decision |
+| Model | `app/llm.py` (Grok, Claude, an OpenAI-compatible API, or a scripted agent) | Nothing. Its output is treated as a request, never as a decision |
 | PayPal sandbox | `app/paypal.py` | Moving money and reporting order and capture status |
 
 **What can reach the model:**
@@ -91,7 +91,7 @@ sequenceDiagram
     S->>S: activate_mandate verifies Ed25519, ledger MANDATE_SIGNED
 ```
 
-With Claude, drafting uses structured outputs (`output_config.format` with a JSON schema). With an OpenAI-compatible API it uses a named function call. Without a key, `ScriptedAI.draft_mandate` reads amounts, categories and dates with plain rules. In every case `normalize_fields` cleans the result: it removes unknown categories, lowers the auto-approve limit to the budget if needed, caps the budget at 1,000,000, keeps `max_purchases` between 1 and 20 (default 6), moves a past end date forward and limits mandates to 90 days.
+With Claude, drafting uses structured outputs (`output_config.format` with a JSON schema). With Grok or an OpenAI-compatible API it uses a named function call. Without a key, `ScriptedAI.draft_mandate` reads amounts, categories and dates with plain rules. In every case `normalize_fields` cleans the result: it removes unknown categories, lowers the auto-approve limit to the budget if needed, caps the budget at 1,000,000, keeps `max_purchases` between 1 and 20 (default 6), moves a past end date forward and limits mandates to 90 days.
 
 ### 3.3 Agent search and purchase request
 
@@ -115,7 +115,7 @@ sequenceDiagram
         S->>S: ledger PAYPAL_CAPTURE, PAYMENT_FAILED or PAYMENT_UNKNOWN
         S-->>M: PAID with order id and budget left, or the error
     else NEEDS_APPROVAL
-        S-->>M: PENDING_APPROVAL, do not retry
+        S-->>M: PENDING_APPROVAL with budget left, do not retry
     else DENIED
         S-->>M: DENIED with the failed checks
     end
@@ -353,7 +353,7 @@ This project follows the shape of the Agent Payments Protocol (AP2): an Intent M
 | `app/gateway.py` | Devices, PayPal connection, mandates, carts, approvals, payments, refunds, agent runs, events, evidence |
 | `app/policy.py` | `normalize_fields` (cleans a mandate draft) and `evaluate` (the checks) |
 | `app/paypal.py` | `PayPalSandbox` (REST client) and `PayPalSimulated` (same interface, no network) |
-| `app/llm.py` | Tool definitions, system prompts, `AnthropicAI`, `OpenAICompatAI`, `ScriptedAI`, `from_env` |
+| `app/llm.py` | Tool definitions, system prompts, `GrokAI`, `AnthropicAI`, `OpenAICompatAI`, `ScriptedAI`, `from_env` |
 | `app/ledger.py` | Hash-chained ledger and `verify_entries` |
 | `app/ed25519.py` | Ed25519 (RFC 8032) in pure Python |
 | `app/catalog.py` | Demo items, trip dates, search and the agent's view of an item |
@@ -391,7 +391,7 @@ This project follows the shape of the Agent Payments Protocol (AP2): an Intent M
   - If the check needs a new mandate field, add it in four places: `normalize_fields`, the `constraints` in `Gateway.prepare_mandate`, `MANDATE_TOOL` in `app/llm.py`, and the draft form in `static/app.js` (`renderDraftFields`).
   - Add a test in `tests/test_policy.py`.
 - **Add a catalog item.** Add an entry to `_ITEMS` in `app/catalog.py`. Use a category from `CATEGORIES`, and set `when` to `start`, `end`, `mid` or `stay`. Use fictional names only.
-- **Change the model.** Set `ANTHROPIC_MODEL` in `.env`. Provider code is in `app/llm.py`, and `from_env` picks the provider.
+- **Change the model.** Set `XAI_MODEL` or `ANTHROPIC_MODEL` in `.env`. Provider code is in `app/llm.py`, and `from_env` picks the provider.
 - **Add a PayPal call.**
   - Add the method to both `PayPalSandbox` and `PayPalSimulated` with the same signature.
   - Call it from `Gateway`, record the result in the ledger, and add a test.
@@ -400,7 +400,7 @@ This project follows the shape of the Agent Payments Protocol (AP2): an Intent M
 ## 10. Running and verifying
 
 - **Demo mode (no keys):** `python3 server.py --demo`, then open http://localhost:8000. PayPal is simulated and the agent is scripted. Signatures, checks, the ledger and evidence use the same code as live mode.
-- **Live mode:** copy `.env.example` to `.env`. Fill in the client id and secret of your own PayPal sandbox app with Save payment methods enabled (see the README), and optionally `ANTHROPIC_API_KEY`. Then run `python3 server.py`. The startup banner shows whether the PayPal credentials work and which AI is used.
+- **Live mode:** copy `.env.example` to `.env`. Fill in the client id and secret of your own PayPal sandbox app with Save payment methods enabled (see the README), and optionally `XAI_API_KEY` or `ANTHROPIC_API_KEY`. Then run `python3 server.py`. The startup banner shows whether the PayPal credentials work and which AI is used.
 - **Tests:** `python3 -m unittest discover tests`. They need no network and no keys.
 - **Evidence:** in the UI, click **Evidence** on a purchase, then run `python3 tools/verify_evidence.py evidence-<cart id>.json`. The exit code is 0 only when every check passes.
 - **Reset:** **Reset demo** in the UI clears mandates, purchases, events and the ledger, and keeps the PayPal connection and device keys. `--reset-all` deletes the state file of the mode it is run in: `python3 server.py --reset-all` deletes `data/state.json` (sandbox), and `python3 server.py --demo --reset-all` deletes `data/state-simulated.json` (demo).
