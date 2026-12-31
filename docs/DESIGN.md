@@ -115,7 +115,7 @@ sequenceDiagram
         S->>S: ledger PAYPAL_CAPTURE, PAYMENT_FAILED or PAYMENT_UNKNOWN
         S-->>M: PAID with order id and budget left, or the error
     else NEEDS_APPROVAL
-        S-->>M: PENDING_APPROVAL, do not retry
+        S-->>M: PENDING_APPROVAL with budget left, do not retry
     else DENIED
         S-->>M: DENIED with the failed checks
     end
