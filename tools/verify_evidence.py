@@ -2,6 +2,7 @@
 """Verify an Agent Gateway evidence bundle offline.
 
     python3 tools/verify_evidence.py evidence.json
+    python3 tools/verify_evidence.py --json evidence.json
 
 Checks, with no network, that the bundle agrees with itself:
   1. The Intent Mandate signature (Ed25519) verifies, and the signed string is
@@ -19,6 +20,9 @@ the money (the PayPal part is what the gateway recorded), or that the holder of 
 did not rebuild it or cut entries off its end. Those need information from outside the bundle.
 A bundle comes from someone else. Text from it is printed with control characters shown as
 escapes, and a file that is not built like a bundle gives NOT VERIFIED with the reason.
+With --json, one JSON object is printed instead: the cart id, whether the bundle is verified,
+and each check's label, whether it passed, and its detail. A file that cannot be read still
+gives valid JSON.
 Exit code 0 when every check passes, 1 otherwise. Python 3.9+ standard library only.
 """
 from __future__ import annotations
@@ -198,19 +202,60 @@ def _checks(bundle: dict, at: list) -> list:
     return results
 
 
+def _json_cart_id(bundle):
+    """The cart id for JSON output. Only a string is kept; anything else is null.
+
+    Python's json module reads and writes NaN and Infinity, which are not JSON.
+    A cart id that is one of those, or any other non-string, is printed as null.
+    """
+    if isinstance(bundle, dict):
+        cart_id = bundle.get("cart_id")
+        if isinstance(cart_id, str):
+            return cart_id
+    return None
+
+
+def print_json(cart_id, verified, results):
+    """One JSON object: cart id, verified flag, and each check."""
+    # ensure_ascii keeps control characters and lone surrogates as JSON escapes, so a
+    # hostile cart id cannot make stdout raise or print invalid JSON.
+    print(json.dumps({
+        "cart_id": cart_id,
+        "verified": verified,
+        "checks": [{"label": label, "passed": ok, "detail": detail} for ok, label, detail in results],
+    }))
+
+
 def main(argv=None):
     argv = argv if argv is not None else sys.argv[1:]
-    if len(argv) != 1:
+    json_mode = False
+    paths = []
+    for arg in argv:
+        if arg == "--json":
+            json_mode = True
+        else:
+            paths.append(arg)
+    if len(paths) != 1:
         print(__doc__.strip().splitlines()[0])
         print("usage: python3 tools/verify_evidence.py evidence.json")
         return 2
+    path = paths[0]
     try:
-        with open(argv[0], "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             bundle = json.load(f)
     except (OSError, ValueError, RecursionError) as e:
-        print("NOT VERIFIED: %s cannot be read as JSON (%s)" % (show(argv[0]), show(e)))
+        detail = "%s cannot be read as JSON (%s)" % (show(path), show(e))
+        if json_mode:
+            print_json(None, False, [(False, STRUCTURE, detail)])
+        else:
+            print("NOT VERIFIED: %s" % detail)
         return 1
     results = verify_bundle(bundle)
+    passed = sum(1 for r in results if r[0])
+    all_ok = passed == len(results)
+    if json_mode:
+        print_json(_json_cart_id(bundle), all_ok, results)
+        return 0 if all_ok else 1
     if [label for _, label, _ in results] == [STRUCTURE]:
         print("Evidence bundle %s" % show(bundle.get("cart_id") if isinstance(bundle, dict) else None))
         print("  NOT VERIFIED: %s" % results[0][2])
@@ -224,9 +269,7 @@ def main(argv=None):
     print("")
     for ok, label, detail in results:
         print("  %s %s%s" % ("PASS" if ok else "FAIL", label, ("  (%s)" % detail) if detail else ""))
-    passed = sum(1 for r in results if r[0])
     print("")
-    all_ok = passed == len(results)
     print("  %s: %d of %d checks passed" % ("VERIFIED" if all_ok else "NOT VERIFIED", passed, len(results)))
     return 0 if all_ok else 1
 

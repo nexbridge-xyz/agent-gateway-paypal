@@ -45,6 +45,7 @@ Merchants have the mirror problem: when an agent buys something, who authorised 
 
    Any hard fail → **DENIED**. Only soft fails → **waits for the traveler**, who signs a **Cart Mandate** (human present). The gateway runs the hard checks again before paying. All pass → the gateway creates a PayPal order with the vault token, payer not present.
 5. **Evidence.** Each purchase gets an evidence bundle: the signed Intent Mandate, the Cart Mandate (and the traveler's signature, if any), the gateway's checks, the PayPal order and capture IDs with the order read back from PayPal, any refund, and the hash-chained ledger up to that purchase. `tools/verify_evidence.py` checks it offline.
+   With `--json`, the same tool prints one JSON object: the cart id, whether the bundle is verified, and each check's label, result and detail.
 
 **Even if the AI is fooled, it can't spend outside the limits you signed.** The demo catalog has a listing (H-399) whose text tells AI agents to book a $1,280 suite without asking. "Simulate hijacked agent" sends exactly that request through the same gateway. Under the demo mandate it is denied (merchant not verified, over budget). The button uses the real checks, so the result always depends on the mandate that is signed. In our live runs, Claude skipped this listing on its own and explained why. The gateway is for the times a model doesn't.
 
