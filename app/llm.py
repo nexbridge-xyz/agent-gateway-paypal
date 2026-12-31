@@ -1,11 +1,12 @@
 """The AI side: draft a mandate from plain English, and run the travel agent.
 
-Three providers share one interface:
+Four providers share one interface:
+  * GrokAI           Grok through its Responses API (XAI_API_KEY)
   * AnthropicAI      Claude through the Messages API (ANTHROPIC_API_KEY)
   * OpenAICompatAI   any OpenAI-compatible chat API (OpenAI, DeepSeek, ...)
   * ScriptedAI       no key: rule-based drafting and a scripted agent
 
-All three call the same tools, and every purchase goes through the same
+All four call the same tools, and every purchase goes through the same
 gateway. The model only decides what to ask for; it never decides what is paid.
 Stdlib only (urllib), so the project runs without `pip install`.
 """
@@ -161,7 +162,7 @@ def _http_json(url: str, headers: dict, body: dict, timeout: int = 120) -> dict:
 
 
 def pretty_model(model: str) -> str:
-    """'claude-sonnet-5-5' -> 'Claude Sonnet 5.5'."""
+    """'claude-sonnet-5-5' -> 'Claude Sonnet 5.5', 'grok-4.7' -> 'Grok 4.7'."""
     parts = model.split("-")
     words, nums = [], []
     for p in parts:
@@ -170,6 +171,93 @@ def pretty_model(model: str) -> str:
         elif not p.isdigit():
             words.append(p.capitalize())
     return " ".join(words) + (" " + ".".join(nums) if nums else "")
+
+
+# ---------------------------------------------------------------------------
+# Grok
+# ---------------------------------------------------------------------------
+
+class GrokAI:
+    kind = "xai"
+
+    def __init__(self, api_key: str, model: str = "grok-4.7", base_url: str = "https://api.grok.com/v1"):
+        self._key = api_key
+        self.model = model
+        self.base = base_url.rstrip("/")
+        self.label = pretty_model(model) if model.startswith("grok") else model
+
+    def _create(self, items: list, tools: list, tool_choice="auto", effort: str = "medium") -> list:
+        """One Responses API call. Returns the output items.
+
+        The API stores nothing (store: false), so every call sends the whole conversation. The model's
+        reasoning comes back encrypted and has to be sent back with it.
+        """
+        body = {
+            "model": self.model,
+            "input": items,
+            "store": False,
+            "include": ["reasoning.encrypted_content"],
+            "reasoning": {"effort": effort},
+            "tools": [{"type": "function", "name": t["name"], "description": t["description"],
+                       "parameters": t["schema"]} for t in tools],
+            "tool_choice": tool_choice,
+        }
+        res = _http_json(self.base + "/responses", {"Authorization": "Bearer " + self._key}, body)
+        if res.get("status") != "completed":
+            why = (res.get("incomplete_details") or {}).get("reason") or res.get("status") or "no status"
+            raise AIError("The model's reply is not complete (%s), so it was not used." % why)
+        return res.get("output") or []
+
+    @staticmethod
+    def _text(output: list) -> str:
+        parts = [p for i in output if i.get("type") == "message" for p in i.get("content") or []]
+        if any(p.get("type") == "refusal" for p in parts):
+            raise AIError("The model declined this request (refusal).")
+        return "\n".join(p.get("text", "") for p in parts if p.get("type") == "output_text").strip()
+
+    def draft_mandate(self, instruction: str, today: _dt.date, start: _dt.date, end: _dt.date) -> dict:
+        output = self._create([{"role": "system", "content": mandate_system(today, start, end)},
+                               {"role": "user", "content": instruction}], [MANDATE_TOOL],
+                              tool_choice={"type": "function", "name": MANDATE_TOOL["name"]}, effort="low")
+        for item in output:
+            if item.get("type") == "function_call" and item.get("name") == MANDATE_TOOL["name"]:
+                draft = _arguments(item)
+                if draft is None:
+                    raise AIError("The model returned invalid JSON for the mandate draft.")
+                return draft
+        self._text(output)
+        raise AIError("The model did not return a mandate draft.")
+
+    def run_agent(self, history: list, user_text: str, call_tool, on_text) -> str:
+        items = [{"role": "system", "content": AGENT_SYSTEM}]
+        items += [{"role": h["role"], "content": h["text"]} for h in history]
+        items.append({"role": "user", "content": user_text})
+        for _ in range(MAX_ROUNDS):
+            output = self._create(items, AGENT_TOOLS)
+            # Send every item back unchanged, the encrypted reasoning included.
+            items += output
+            text = self._text(output)
+            calls = [i for i in output if i.get("type") == "function_call"]
+            if not calls:
+                return text
+            if text:
+                on_text(text)
+            for call in calls:
+                args = _arguments(call)
+                out = call_tool(call.get("name"), args) if args is not None else \
+                    {"error": "Arguments were not valid JSON."}
+                items.append({"type": "function_call_output", "call_id": call.get("call_id"),
+                              "output": json.dumps(out, ensure_ascii=False)})
+        return "I stopped after %d steps. Check the purchases panel for what was booked." % MAX_ROUNDS
+
+
+def _arguments(call: dict) -> dict | None:
+    """The arguments of a function call, or None when they are not a JSON object."""
+    try:
+        args = json.loads(call.get("arguments") or "{}")
+    except ValueError:
+        return None
+    return args if isinstance(args, dict) else None
 
 
 # ---------------------------------------------------------------------------
@@ -575,6 +663,9 @@ def _summary(booked, waiting, skipped, unknown=()) -> str:
 def from_env(env: dict, demo: bool = False, pause: float = 0.7):
     if demo:
         return ScriptedAI(pause)
+    if env.get("XAI_API_KEY"):
+        return GrokAI(env["XAI_API_KEY"], env.get("XAI_MODEL") or "grok-4.7",
+                      env.get("XAI_BASE_URL") or "https://api.grok.com/v1")
     if env.get("ANTHROPIC_API_KEY"):
         return AnthropicAI(env["ANTHROPIC_API_KEY"], env.get("ANTHROPIC_MODEL") or "claude-sonnet-5-5",
                            env.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com")
