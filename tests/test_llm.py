@@ -92,6 +92,114 @@ class AnthropicTest(unittest.TestCase):
                 self.ai.draft_mandate("x", TODAY, START, END)
 
 
+def answer(*output, status="completed", **more):
+    return dict({"status": status, "output": list(output)}, **more)
+
+
+def function_call(name, arguments, call_id="c1"):
+    return {"type": "function_call", "call_id": call_id, "name": name, "arguments": arguments}
+
+
+def message(text):
+    return {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}
+
+
+class GrokTest(unittest.TestCase):
+    REASONING = {"type": "reasoning", "summary": [], "encrypted_content": "sealed"}
+
+    def setUp(self):
+        self.ai = llm.GrokAI("test-key")
+
+    def run_agent(self, replies, call_tool=lambda n, a: {"active": True}, history=()):
+        fake, said = FakeHTTP(replies), []
+        with mock.patch.object(llm, "_http_json", fake):
+            final = self.ai.run_agent(list(history), "Book it", call_tool, said.append)
+        return final, said, fake.calls
+
+    def test_label(self):
+        self.assertEqual(self.ai.label, "Grok 4.7")
+
+    def test_draft_names_the_tool(self):
+        fake = FakeHTTP([answer(self.REASONING, function_call("propose_mandate", json.dumps(DRAFT)))])
+        with mock.patch.object(llm, "_http_json", fake):
+            out = self.ai.draft_mandate("Book my Osaka trip", TODAY, START, END)
+        self.assertEqual(out["total_budget"], 600)
+        call = fake.calls[0]
+        self.assertEqual(call["url"], "https://api.grok.com/v1/responses")
+        self.assertEqual(call["headers"], {"Authorization": "Bearer test-key"})
+        self.assertEqual(call["body"]["tool_choice"], {"type": "function", "name": "propose_mandate"})
+        self.assertEqual(call["body"]["tools"][0]["parameters"], llm.MANDATE_TOOL["schema"])
+
+    def test_draft_without_usable_fields(self):
+        for reply in (answer(message("I would rather talk.")), answer(function_call("propose_mandate", "{oops")),
+                      answer(function_call("propose_mandate", "[1]"))):
+            with mock.patch.object(llm, "_http_json", FakeHTTP([reply])):
+                with self.assertRaises(llm.AIError):
+                    self.ai.draft_mandate("x", TODAY, START, END)
+
+    def test_agent_sends_everything_back_and_nothing_is_stored(self):
+        first = [self.REASONING, message("Reading your mandate."), function_call("get_mandate", "{}")]
+        final, said, calls = self.run_agent([answer(*first), answer(message("All booked."))],
+                                            history=[{"role": "user", "text": "Hi"}])
+        self.assertEqual((final, said), ("All booked.", ["Reading your mandate."]))
+        for call in calls:
+            self.assertIs(call["body"]["store"], False)
+            self.assertEqual(call["body"]["include"], ["reasoning.encrypted_content"])
+            self.assertNotIn("previous_response_id", call["body"])
+        self.assertEqual([i["role"] for i in calls[0]["body"]["input"]], ["system", "user", "user"])
+        self.assertEqual(calls[1]["body"]["input"][3:],
+                         first + [{"type": "function_call_output", "call_id": "c1", "output": '{"active": true}'}])
+
+    def test_every_call_of_a_round_gets_its_own_answer(self):
+        two = answer(function_call("search_inventory", '{"category": "rail"}', "a"),
+                     function_call("search_inventory", '{"category": "hotel"}', "b"))
+        seen = []
+        _, _, calls = self.run_agent([two, answer(message("Done."))], lambda n, a: seen.append(a["category"]) or a)
+        self.assertEqual(seen, ["rail", "hotel"])
+        self.assertEqual([(i["call_id"], i["output"]) for i in calls[1]["body"]["input"][-2:]],
+                         [("a", '{"category": "rail"}'), ("b", '{"category": "hotel"}')])
+
+    def test_broken_arguments_never_reach_the_gateway(self):
+        ran = []
+        _, _, calls = self.run_agent([answer(function_call("request_purchase", '{"sku": "R-1')), answer(message("Sorry."))],
+                                     lambda n, a: ran.append(n))
+        self.assertEqual(ran, [])
+        self.assertIn("not valid JSON", calls[1]["body"]["input"][-1]["output"])
+
+    def test_an_incomplete_reply_is_an_error_not_done(self):
+        ran = []
+        cut = answer(function_call("request_purchase", '{"sku": "R-1"}'), status="incomplete",
+                     incomplete_details={"reason": "max_output_tokens"})
+        with self.assertRaises(llm.AIError) as ctx:
+            self.run_agent([cut], lambda n, a: ran.append(n))
+        self.assertIn("max_output_tokens", str(ctx.exception))
+        self.assertEqual(ran, [])
+
+    def test_refusal(self):
+        no = {"type": "message", "role": "assistant", "content": [{"type": "refusal", "refusal": "No."}]}
+        with self.assertRaises(llm.AIError):
+            self.run_agent([answer(no)])
+
+    def test_it_stops_after_the_last_round(self):
+        final, _, calls = self.run_agent([answer(function_call("get_mandate", "{}")) for _ in range(llm.MAX_ROUNDS)])
+        self.assertIn("I stopped after", final)
+        self.assertEqual(len(calls), llm.MAX_ROUNDS)
+
+
+class ProviderTest(unittest.TestCase):
+    def test_the_first_key_that_is_set_decides(self):
+        keys = {"XAI_API_KEY": "x", "ANTHROPIC_API_KEY": "a", "OPENAI_API_KEY": "o"}
+        for kind in ("xai", "anthropic", "openai"):
+            self.assertEqual(llm.from_env(keys).kind, kind)
+            keys.pop(next(iter(keys)))
+        self.assertEqual(llm.from_env(keys).kind, "scripted")
+        self.assertEqual(llm.from_env({"XAI_API_KEY": "x"}, demo=True).kind, "scripted")
+
+    def test_grok_settings(self):
+        ai = llm.from_env({"XAI_API_KEY": "x", "XAI_MODEL": "grok-4.6", "XAI_BASE_URL": "https://example.invalid/v1/"})
+        self.assertEqual((ai.model, ai.base, ai.label), ("grok-4.6", "https://example.invalid/v1", "Grok 4.6"))
+
+
 class OpenAICompatTest(unittest.TestCase):
     def test_draft_named_tool_and_length(self):
         ai = llm.OpenAICompatAI("k", "some-model", "https://example.invalid/v1")

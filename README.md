@@ -81,10 +81,13 @@ Sandbox only: no real money moves. The sandbox has its own state file (`data/sta
 
 ## Live mode: AI
 
-Add one of these to `.env`:
+Add one of these to `.env`. If more than one is set, the first in this list is used:
 
-- `ANTHROPIC_API_KEY` (default model `claude-sonnet-5-5`, override with `ANTHROPIC_MODEL`), or
+- `XAI_API_KEY` for Grok (default model `grok-4.7`, override with `XAI_MODEL`),
+- `ANTHROPIC_API_KEY` for Claude (default model `claude-sonnet-5-5`, override with `ANTHROPIC_MODEL`), or
 - `OPENAI_API_KEY` with `OPENAI_MODEL` and, for other compatible providers, `OPENAI_BASE_URL` (for example DeepSeek). This path is experimental and has not been tested against a live provider.
+
+With Grok, the app calls xAI's Responses API. The mandate draft is one forced function call, and the agent works with three function tools. Every request sets `store: false`: the app keeps the conversation itself and sends it back each time, together with Grok's encrypted reasoning. If a reply comes back incomplete, the app stops and does not act on it.
 
 With Claude, the mandate draft uses structured outputs (a JSON schema), and the agent's tools use strict tool use. Without a key, a scripted agent runs the same tools through the same gateway.
 
@@ -118,6 +121,7 @@ Anything other than `COMPLETED` is shown as it is and never marked as paid. PayP
 | Tool | What it does here |
 |---|---|
 | PayPal REST APIs (sandbox) | Vault, Orders v2 and refunds, see [PayPal APIs used](#paypal-apis-used) |
+| xAI Responses API, `grok-4.7` | Drafts the Intent Mandate from plain English (a forced function call) and runs the travel agent with three function tools |
 | Claude API, `claude-sonnet-5-5` | Drafts the Intent Mandate from plain English (structured outputs) and runs the travel agent with three strict tools |
 | AG Grid Community 36.3.0 (sponsor tool) | Shows the hash-chained ledger as a grid: dark Quartz theme, sortable and resizable columns, rows keyed by sequence number, and a click on a row opens that entry's JSON. Vendored in `static/vendor/`, no build step |
 | WebCrypto (Ed25519) | The traveler's non-extractable signing key in the browser |
@@ -155,7 +159,7 @@ server.py                 HTTP routes, .env loader, startup banner
 app/gateway.py            devices, mandates, carts, approvals, payments, events, evidence
 app/policy.py             mandate normalisation and the purchase checks
 app/paypal.py             PayPal sandbox client and a local simulator with the same interface
-app/llm.py                Claude / OpenAI-compatible / scripted agent and mandate drafting
+app/llm.py                Grok / Claude / OpenAI-compatible / scripted agent and mandate drafting
 app/ledger.py             hash-chained ledger
 app/ed25519.py            pure-Python Ed25519 verification (RFC 8032)
 app/catalog.py            fictional merchant catalog and trip dates
