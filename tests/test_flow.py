@@ -65,6 +65,16 @@ class FlowTest(unittest.TestCase):
         p = self.g.prepare_approval(cart_id, self.kid)
         return self.g.approve(cart_id, self.sign(p["signing_string"]))
 
+    def test_the_agent_hears_what_is_left(self):
+        self.connect()
+        self.sign_mandate()
+        left = [self.g.call_tool("request_purchase", {"sku": sku, "reason": "test"})
+                for sku in ("R-101", "R-201", "H-301")]
+        self.assertEqual([r["status"] for r in left], ["PAID", "PAID", "PENDING_APPROVAL"])
+        # The hotel still waits for the traveler, but its amount is already taken off.
+        self.assertEqual([r["budget_left"] for r in left], ["$502.00", "$404.00", "$168.00"])
+        self.assertEqual(self.g.tool_get_mandate()["budget_left"], "$168.00")
+
     def test_full_demo(self):
         self.connect()
         sc = self.sign_mandate()
