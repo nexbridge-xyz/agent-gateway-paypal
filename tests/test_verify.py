@@ -25,15 +25,27 @@ class VerifierCommandTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def run_main(self, bundle=None, text=None):
+    def run_main(self, bundle=None, text=None, as_json=False):
         """Write a file, run the command on it, return (exit code, everything it printed)."""
         path = os.path.join(self.tmp, "evidence.json")
         with open(path, "w", encoding="utf-8") as f:
             f.write(text if text is not None else json.dumps(bundle))
+        argv = ["--json", path] if as_json else [path]
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            code = verifier.main([path])
+            code = verifier.main(argv)
         return code, out.getvalue()
+
+    def load_json(self, out):
+        """The whole of stdout is one JSON object."""
+        data = json.loads(out)
+        self.assertIsInstance(data, dict)
+        self.assertEqual(set(data), {"cart_id", "verified", "checks"})
+        self.assertIsInstance(data["checks"], list)
+        for check in data["checks"]:
+            self.assertEqual(set(check), {"label", "passed", "detail"})
+            self.assertIsInstance(check["passed"], bool)
+        return data
 
     def verdicts(self, out):
         return [line for line in out.splitlines() if line.strip().startswith(("VERIFIED", "NOT VERIFIED"))]
@@ -154,6 +166,109 @@ class VerifierCommandTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual(verifier.main([]), 2)
             self.assertEqual(verifier.main(["a.json", "b.json"]), 2)
+            self.assertEqual(verifier.main(["--json"]), 2)
+            self.assertEqual(verifier.main(["--json", "a.json", "b.json"]), 2)
+
+    def test_json_a_good_bundle(self):
+        code, out = self.run_main(self.bundle, as_json=True)
+        self.assertEqual(code, 0)
+        data = self.load_json(out)
+        self.assertEqual(data["cart_id"], "cart_2717d6788c1d")
+        self.assertTrue(data["verified"])
+        self.assertEqual(len(data["checks"]), 19)
+        self.assertTrue(all(check["passed"] for check in data["checks"]))
+        self.assertEqual(data["checks"][0]["label"], "Intent Mandate: signed string matches the record")
+        self.assertNotIn("VERIFIED", out)
+        self.assertNotIn("PASS", out)
+
+    def test_json_flag_after_the_path(self):
+        path = os.path.join(self.tmp, "evidence.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(self.bundle, f)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = verifier.main([path, "--json"])
+        self.assertEqual(code, 0)
+        self.assertTrue(self.load_json(out.getvalue())["verified"])
+
+    def test_json_a_failed_bundle(self):
+        b = copy.deepcopy(self.bundle)
+        b["paypal"]["capture_status"] = "PENDING"
+        code, out = self.run_main(b, as_json=True)
+        self.assertEqual(code, 1)
+        data = self.load_json(out)
+        self.assertEqual(data["cart_id"], b["cart_id"])
+        self.assertFalse(data["verified"])
+        failed = [check for check in data["checks"] if not check["passed"]]
+        self.assertTrue(failed)
+        self.assertTrue(any(check["label"] == "PayPal: order and capture COMPLETED" for check in failed))
+        self.assertTrue(any(check["detail"] for check in data["checks"]))
+
+    def test_json_a_bundle_that_is_not_built_as_expected(self):
+        code, out = self.run_main([1, 2, 3], as_json=True)
+        self.assertEqual(code, 1)
+        data = self.load_json(out)
+        self.assertIsNone(data["cart_id"])
+        self.assertFalse(data["verified"])
+        self.assertEqual(len(data["checks"]), 1)
+        self.assertEqual(data["checks"][0]["label"], verifier.STRUCTURE)
+        self.assertFalse(data["checks"][0]["passed"])
+        self.assertIn("does not hold a JSON object", data["checks"][0]["detail"])
+
+    def test_json_nan_and_infinity_cart_id_are_null(self):
+        def reject_constant(name):
+            raise ValueError("not JSON: %s" % name)
+
+        for name, token in (("NaN", "NaN"), ("Infinity", "Infinity"), ("-Infinity", "-Infinity")):
+            with self.subTest(name):
+                raw = json.dumps(self.bundle).replace('"cart_2717d6788c1d"', token, 1)
+                code, out = self.run_main(text=raw, as_json=True)
+                self.assertEqual(code, 1)
+                self.assertNotIn("Traceback", out)
+                self.assertNotIn(token, out)
+                data = json.loads(out, parse_constant=reject_constant)
+                self.assertIsNone(data["cart_id"])
+                self.assertFalse(data["verified"])
+                self.load_json(out)
+
+    def test_json_hostile_cart_id_is_still_valid_json(self):
+        raw = json.dumps(self.bundle).replace('"cart_2717d6788c1d"', '"cart_\\ud800\\u001b"', 1)
+        code, out = self.run_main(text=raw, as_json=True)
+        self.assertEqual(code, 1)
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("\x1b", out)
+        data = self.load_json(out)
+        self.assertFalse(data["verified"])
+        self.assertEqual(data["cart_id"], "cart_\ud800\x1b")
+
+    def test_json_files_that_cannot_be_read(self):
+        for name, text in (("not JSON", "{not json"), ("empty", ""), ("too deep", "[" * 100000)):
+            with self.subTest(name):
+                code, out = self.run_main(text=text, as_json=True)
+                self.assertEqual(code, 1)
+                self.assertNotIn("Traceback", out)
+                data = self.load_json(out)
+                self.assertIsNone(data["cart_id"])
+                self.assertFalse(data["verified"])
+                self.assertEqual(len(data["checks"]), 1)
+                self.assertFalse(data["checks"][0]["passed"])
+                self.assertIn("cannot be read as JSON", data["checks"][0]["detail"])
+        path = os.path.join(self.tmp, "no-such-file\x1b[2J.json")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = verifier.main(["--json", path])
+        self.assertEqual(code, 1)
+        data = self.load_json(out.getvalue())
+        self.assertFalse(data["verified"])
+        self.assertNotIn("\x1b", out.getvalue())
+
+    def test_json_without_the_option_text_is_unchanged(self):
+        code, text = self.run_main(self.bundle)
+        json_code, raw = self.run_main(self.bundle, as_json=True)
+        self.assertEqual((code, json_code), (0, 0))
+        self.assertEqual(text.splitlines()[-1], "  VERIFIED: 19 of 19 checks passed")
+        self.assertTrue(text.startswith("Evidence bundle "))
+        self.load_json(raw)
 
 
 if __name__ == "__main__":
