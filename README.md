@@ -6,7 +6,7 @@
 
 ![Agent Gateway: the agent chat on the left, the gateway on the right](docs/screenshot.png)
 
-Built for the PayPal AI Hackathon (Oct 1 – Nov 12, 2026) by NexBridge, a Tokyo startup building payment infrastructure for licensed financial institutions.
+Built for the PayPal AI Hackathon (Oct 1 – Nov 12, 2026) by NexBridge, a Tokyo cybersecurity company that protects the cryptographic keys of financial institutions.
 
 For reviewers and contributors: [design](docs/DESIGN.md) · [contributing](CONTRIBUTING.md).
 
